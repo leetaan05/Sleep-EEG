@@ -1,0 +1,95 @@
+name: Verify SleepCare
+on:
+  push:
+  pull_request:
+  workflow_call:
+    inputs:
+      export-image:
+        description: Save the tested image for the release workflow
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: npm ci
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - run: npm run test:frontend
+      - run: npm run build
+  container:
+    name: Container build and inference smoke
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build the CPU image without registry credentials
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: sleepcare-ci:${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=sleepcare-amd64
+          cache-to: type=gha,mode=max,scope=sleepcare-amd64
+      - name: Run with a read-only filesystem and no Linux capabilities
+        run: |
+          docker run --detach --name sleepcare-ci --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --cpus 2 --memory 1g --env PORT=8080 \
+            --publish 127.0.0.1:8080:8080 sleepcare-ci:${{ github.sha }}
+      - name: Check web, API, real ONNX parity, and invalid inputs
+        run: python -m tools.smoke_container --require-revision "$GITHUB_SHA" --output "$RUNNER_TEMP/container-smoke.json"
+      - name: Record the actual image and runtime measurements
+        run: |
+          docker image inspect sleepcare-ci:${{ github.sha }} --format '{{json .}}' > "$RUNNER_TEMP/container-image.json"
+          docker stats --no-stream --format '{{json .}}' sleepcare-ci > "$RUNNER_TEMP/container-stats.json"
+          docker cp sleepcare-ci:/app/release-manifest.json "$RUNNER_TEMP/release-manifest.json"
+          echo 'Container smoke and all three production-model fixture comparisons passed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Export exactly the tested image for release
+        if: ${{ inputs.export-image == true }}
+        run: docker save sleepcare-ci:${{ github.sha }} --output "$RUNNER_TEMP/sleepcare-image.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ inputs.export-image == true }}
+        with:
+          name: tested-sleepcare-image
+          path: ${{ runner.temp }}/sleepcare-image.tar
+          retention-days: 1
+          compression-level: 0
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: container-evidence
+          path: |
+            ${{ runner.temp }}/container-smoke.json
+            ${{ runner.temp }}/container-image.json
+            ${{ runner.temp }}/container-stats.json
+            ${{ runner.temp }}/release-manifest.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Print logs and stop this test container
+        if: always()
+        run: |
+          docker logs sleepcare-ci || true
+          docker rm --force sleepcare-ci || true

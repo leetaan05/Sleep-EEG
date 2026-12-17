@@ -1,0 +1,105 @@
+name: Release Docker Hub image
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+concurrency:
+  group: docker-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  ci:
+    uses: ./.github/workflows/verify.yml
+    with:
+      export-image: true
+  publish:
+    needs: ci
+    if: ${{ github.event.release.prerelease == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dockerhub-public
+    outputs:
+      image: ${{ steps.release.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || 'tanlelele1' }}
+      DISTRIBUTION_APPROVED: ${{ vars.PUBLIC_MODEL_DISTRIBUTION_APPROVED }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Validate release ancestry, configuration, and redistribution approval
+        id: release
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Use a stable vMAJOR.MINOR.PATCH release.' >&2; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/feat/container-cicd-vercel || { echo 'Release a commit from feat/container-cicd-vercel; main keeps the legacy deployment.' >&2; exit 1; }
+          [[ "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]+$ ]] || { echo 'Set DOCKERHUB_USERNAME in GitHub Actions variables.' >&2; exit 1; }
+          [[ -n "$DOCKERHUB_TOKEN" ]] || { echo 'Set the DOCKERHUB_TOKEN Actions secret.' >&2; exit 1; }
+          [[ "$DISTRIBUTION_APPROVED" == true ]] || { echo 'Review docs/MODEL_DISTRIBUTION.md and set PUBLIC_MODEL_DISTRIBUTION_APPROVED=true only after approval.' >&2; exit 1; }
+          echo "image=$DOCKERHUB_USERNAME/sleepcare-slarda" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tested-sleepcare-image
+          path: ${{ runner.temp }}/tested-image
+      - run: docker load --input "$RUNNER_TEMP/tested-image/sleepcare-image.tar"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Tag and push the tested image; never update latest automatically
+        id: push
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker tag "sleepcare-ci:$GITHUB_SHA" "$IMAGE:$RELEASE_TAG"
+          docker tag "sleepcare-ci:$GITHUB_SHA" "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:$RELEASE_TAG"
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{json .Manifest}}' > "$RUNNER_TEMP/registry-manifest.json"
+          DIGEST="$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/registry-manifest.json")"
+          SHA_TAG_DIGEST="$(docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" --format '{{json .Manifest}}' | jq -er '.digest')"
+          [[ "$DIGEST" == "$SHA_TAG_DIGEST" ]] || { echo 'Release and SHA tags point to different images.' >&2; exit 1; }
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          printf 'Published `%s:%s`\n\nDigest: `%s@%s`\n\nCommit: `%s`\n' "$IMAGE" "$RELEASE_TAG" "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dockerhub-release-manifest
+          path: ${{ runner.temp }}/registry-manifest.json
+          retention-days: 30
+  verify-public:
+    name: Anonymous pull and inference on a fresh runner
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: ${{ needs.publish.outputs.image }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Pull from Docker Hub without login
+        run: |
+          mkdir -p "$RUNNER_TEMP/anonymous-docker"
+          DOCKER_CONFIG="$RUNNER_TEMP/anonymous-docker" docker pull "$IMAGE@$DIGEST"
+          docker run --detach --name sleepcare-public --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL \
+            --security-opt no-new-privileges --env PORT=8080 \
+            --publish 127.0.0.1:8080:8080 "$IMAGE@$DIGEST"
+      - run: python -m tools.smoke_container --require-revision "$GITHUB_SHA" --output "$RUNNER_TEMP/public-smoke.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dockerhub-public-evidence
+          path: ${{ runner.temp }}/public-smoke.json
+          retention-days: 30
+      - if: always()
+        run: |
+          docker logs sleepcare-public || true
+          docker rm --force sleepcare-public || true

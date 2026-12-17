@@ -1,0 +1,18 @@
+"""One CPU worker, a platform-provided HTTP port, and bounded shutdown."""
+import os
+
+import uvicorn
+
+
+def main():
+    port = int(os.environ.get("PORT", "8080"))
+    if not 1 <= port <= 65535:
+        raise ValueError("PORT must be between 1 and 65535")
+    uvicorn.run(
+        "backend.web:create_app", factory=True, host="0.0.0.0", port=port,
+        workers=1, timeout_graceful_shutdown=25, server_header=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

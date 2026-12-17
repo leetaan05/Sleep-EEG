@@ -1,0 +1,27 @@
+node_modules/
+dist/
+.venv/
+.vercel/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+backend/models/*.pt
+*.log
+release-manifest.json
+
+# Dữ liệu và đầu ra huấn luyện
+*.edf
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+processed_dataset*/
+checkpoints/
+experiments_logs/
+outputs/
+wandb/
+.ipynb_checkpoints/

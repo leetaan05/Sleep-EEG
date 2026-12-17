@@ -1,0 +1,18 @@
+{
+  "name": "SLARDA + DINOv3 · QuickRun A→B",
+  "architecture": "EEG_DINOv3_S",
+  "checkpoint_sha256": "706e9c1486b18ad772b5e89a8575f6823a90f427c49a8b26746d105363f0d4e5",
+  "production_onnx_sha256": "4502866c503ad9b1a543e58f7b13d3a0fca146eeccdc0a60c88059293d8b921b",
+  "production_file": "slarda-dinov3-quick.onnx",
+  "source_bundle": "SLARDA_DINOv3/QuickRun/outputs/deployable_a_to_b.pt",
+  "class_names": ["W", "N1", "N2", "N3", "REM"],
+  "input_shape": ["N", 1, 3000],
+  "channel": "EEG Fpz-Cz",
+  "sampling_rate_hz": 100,
+  "epoch_seconds": 30,
+  "normalization": "per-epoch z-score; population std; floor 1e-6 (raw/prepare_sleep_edf.py)",
+  "smoke_test_only": true,
+  "evaluation_note": "QuickRun: 80 epochs across train/validation/test; 10 target test samples; accuracy 0.5, macro-F1 0.4609523809523809. Not a full Sleep-EDF evaluation.",
+  "backbone_license": "https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md",
+  "runtime_note": "Full backbone/projector/classifier state is in the bundle. Production uses ONNX Runtime CPU; no external safetensors, PyTorch, HF token, local training path or network download is used."
+}

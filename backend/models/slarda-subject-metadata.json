@@ -1,0 +1,44 @@
+{
+  "name": "SLARDA · SC → ST",
+  "checkpoint": "SlardaEEG/checkpoints/subject_split/slarda_a_to_b.pt",
+  "checkpoint_sha256": "8a04587547469f700131c57267e60ba61b83913ee97ba738585a469f097b9c31",
+  "onnx_sha256": "8257d5b1006e7acb08e56cbb922603ce3d798b5b1ab3ce977254777f1f4d57ca",
+  "results_sha256": "09b29678ba217b57d494fdbc8926c59729074aa9a275f85aa49fd857d1e6f2c1",
+  "stage": "slarda_adaptation",
+  "seed": 123,
+  "source": "Sleep Cassette",
+  "target": "Sleep Telemetry",
+  "input_shape": [
+    "N",
+    1,
+    3000
+  ],
+  "class_names": [
+    "W",
+    "N1",
+    "N2",
+    "N3",
+    "REM"
+  ],
+  "channel": "EEG Fpz-Cz",
+  "sampling_rate_hz": 100,
+  "epoch_seconds": 30,
+  "normalization": "per-epoch z-score; population std; floor 1e-6",
+  "parity": {
+    "epochs": 91,
+    "batch_sizes": [
+      1,
+      4,
+      24,
+      64
+    ],
+    "max_abs_logit_error": 2.288818359375e-05,
+    "all_predictions_match": true
+  },
+  "recorded_target_test": {
+    "accuracy": 0.5925457991156032,
+    "macro_f1": 0.5397644158631988,
+    "epochs": 7915
+  },
+  "evaluation_note": "Metrics copied from the supplied subject_split results, not recomputed. This SLARDA run predates the discriminator-freeze audit; no retraining or substitution."
+}
